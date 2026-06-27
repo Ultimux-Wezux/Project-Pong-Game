@@ -1,0 +1,1162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Pong Elite Ultimate - V1</title>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght=700;900&family=Outfit:wght=300;400;600;700&display=swap" rel="stylesheet">
+<style>
+body{
+margin:0;background:#020406;
+display:flex;justify-content:center;align-items:center;height:100vh;overflow:hidden;
+font-family:Outfit,sans-serif;
+}
+canvas{
+max-height:100vh;max-width:100vw;aspect-ratio:16/9;
+box-shadow:0 0 100px rgba(0,0,0,0.8);background:#03070a;user-select:none;
+}
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720"></canvas>
+
+<script>
+const c=document.getElementById("game");
+const ctx=c.getContext("2d");
+
+
+let state = 'intro'; 
+let gameMode = 'ai'; 
+let paused = false;
+let globalTime = 0;
+
+let stateAlpha = 1;
+let targetStateAlpha = 1;
+let pendingState = null;
+
+function changeState(newState) {
+    pendingState = newState;
+    targetStateAlpha = 0;
+}
+
+
+let camX = 0, camY = 0, screenShake = 0;
+let introTimer = 0;
+
+
+let ultrix = parseInt(localStorage.getItem('pe_ultrix')) || 1000;
+let playerLevel = parseInt(localStorage.getItem('pe_level')) || 1;
+let playerExp = parseInt(localStorage.getItem('pe_exp')) || 0;
+let highScores = JSON.parse(localStorage.getItem('pe_highscores')) || { leftMax: 0, rightMax: 0 };
+let ownedAccessories = JSON.parse(localStorage.getItem('pe_owned')) || ['none'];
+let equippedAccessory = localStorage.getItem('pe_equipped') || 'none';
+let unlockedAchievements = JSON.parse(localStorage.getItem('pe_achievements')) || [];
+let playedThemes = JSON.parse(localStorage.getItem('pe_played_themes')) || [];
+
+function saveToStorage() {
+    localStorage.setItem('pe_ultrix', ultrix);
+    localStorage.setItem('pe_level', playerLevel);
+    localStorage.setItem('pe_exp', playerExp);
+    localStorage.setItem('pe_highscores', JSON.stringify(highScores));
+    localStorage.setItem('pe_owned', JSON.stringify(ownedAccessories));
+    localStorage.setItem('pe_equipped', equippedAccessory);
+    localStorage.setItem('pe_achievements', JSON.stringify(unlockedAchievements));
+    localStorage.setItem('pe_played_themes', JSON.stringify(playedThemes));
+}
+// -
+
+function getRequiredExp(level) {
+    if (level >= 350) return Infinity;
+    return (level * 150) + 500;
+}
+
+function addExp(amount) {
+    if (gameMode !== 'ai' || playerLevel >= 350) return;
+    
+    playerExp += amount;
+    let needed = getRequiredExp(playerLevel);
+    let leveledUp = false;
+
+    while (playerExp >= needed && playerLevel < 350) {
+        playerExp -= needed;
+        playerLevel++;
+        leveledUp = true;
+        needed = getRequiredExp(playerLevel);
+    }
+
+    if (playerLevel >= 350) {
+        playerLevel = 350;
+        playerExp = 0;
+    }
+
+    if (leveledUp) {
+        notificationQueue.push({ 
+            title: `✨ LEVEL UP: ${playerLevel} ✨`, 
+            desc: "Neural processing core successfully evolved!" 
+        });
+    }
+    saveToStorage();
+}
+
+// --- ACHIEVEMENT REGISTRY ---
+const achievementsRegistry = {
+    first_contact: { title: "🏓 First Contact", desc: "Hit the ball 10 times total.", hidden: false },
+    rally_master: { title: "🏓 Rally Master", desc: "Reach a 25-hit rally dynamic combo.", hidden: false },
+    endurance_elite: { title: "🏓 Endurance Elite", desc: "Reach a legendary 50-hit rally.", hidden: false },
+    speed_demon: { title: "⚡ Speed Demon", desc: "Push ball velocity calculation past 15.", hidden: false },
+    precision: { title: "🎯 Precision Player", desc: "Win with 90%+ paddle interception accuracy.", hidden: false },
+    ai_slayer: { title: "🤖 AI Slayer", desc: "Defeat the Expert Neural AI engine.", hidden: false },
+    ultimate_champ: { title: "👑 Ultimate Champion", desc: "Defeat the Impossible AI matrix.", hidden: false },
+    unstoppable: { title: "🔥 Unstoppable", desc: "Secure an absolute flawless 11-0 sweep.", hidden: false },
+    collector: { title: "💎 Collector", desc: "Unlock every upgrade accessory in the catalog.", hidden: false },
+    traveler: { title: "🌌 Arena Traveler", desc: "Deploy your paddle on all 4 unique arena landscapes.", hidden: false },
+    lucky_bounce: { title: "❓ Lucky Bounce", desc: "Score immediately following a wall impact.", hidden: true },
+    comeback_king: { title: "❓ Comeback King", desc: "Claw back to victory after down by 5+ points.", hidden: true },
+    marathon: { title: "❓ Marathon Match", desc: "Survive within a single match container for 20 minutes.", hidden: true },
+    perfection: { title: "❓ Perfection", desc: "Win a match without registering a single paddle miss.", hidden: true },
+    ultrix_hoarder: { title: "💰 Ultrix Hoarder", desc: "Amass a balance of 10,000 Ultrix coins.", hidden: false },
+    capitalist: { title: "🏦 Mega Capitalist", desc: "Amass a balance of 100,000 Ultrix coins.", hidden: false },
+    half_century: { title: "💯 Century Rally", desc: "Survive an insane 100-hit rally loop.", hidden: false },
+    sonic_boom: { title: "🚀 Sonic Boom", desc: "Accelerate the ball past a speed of 25 units.", hidden: false },
+    local_gladiator: { title: "⚔ Local Gladiator", desc: "Complete a match in Local Multiplayer mode.", hidden: false },
+    insomniac: { title: "🌙 Insomniac Gamer", desc: "Play the game after midnight.", hidden: true },
+    fashion_guru: { title: "🕶 Fashion Guru", desc: "Own at least 20 different cosmetic accessories.", hidden: false },
+    god_slayer: { title: "💀 God Slayer", desc: "Defeat Impossible AI with a score gap of 8+ points.", hidden: false },
+    wall_hugg: { title: "🧱 Wall Hugger", desc: "Bounce the ball off walls 10 times in a single point rally.", hidden: false }
+};
+
+let notificationQueue = [];
+let activeNotification = null;
+let notificationTimer = 0;
+
+function triggerAchievement(id) {
+    if (unlockedAchievements.includes(id)) return;
+    unlockedAchievements.push(id);
+    saveToStorage();
+    notificationQueue.push(achievementsRegistry[id]);
+}
+
+// --- MATCH FLOW & STATS ---
+const WINNING_SCORE = 11;
+let ls = 0, rs = 0;
+let rallyCombo = 0;
+let highestCombo = 0;
+let fastestHit = 0;
+let totalHits = 0;
+let leftPaddleHits = 0;
+let leftPaddleMisses = 0;
+let earnedThisMatch = 0;
+let expEarnedThisMatch = 0;
+let matchStartTime = 0;
+
+let maxDeficitReached = 0;
+let lastHitWasWall = false;
+let wallHitsThisPoint = 0;
+
+// --- GOAL CINEMATIC ---
+let goalCinematicTimer = 0;
+let goalScorer = '';
+let goalAnnouncementText = '';
+
+// --- CONFIG ENGINE ---
+let config = {
+    sfxVol: 0.25,
+    musicVol: 0.15,
+    motionBlur: true,
+    fpsCounter: true,
+    difficulty: 'Expert'
+};
+
+// --- COSMETIC ACCESSORIES CATALOG ---
+const shopItems = [
+    { id: 'christmas_hat', name: '🎅 Christmas Hat', price: 100, desc: 'Festive red holiday cap' },
+    { id: 'brick_wall', name: '🧱 Brick Wall', price: 200, desc: 'Retro pixel building blocks' },
+    { id: 'halo', name: '🌟 Star Halo', price: 300, desc: 'A shimmering glowing celestial ring' },
+    { id: 'boosters', name: '🚀 Rocket Boosters', price: 400, desc: 'Twin aesthetic propulsion cylinders' },
+    { id: 'shades', name: '🕶️ Cool Shades', price: 500, desc: 'Cyberpunk absolute dark VIP sunglasses' },
+    { id: 'palette', name: '🎨 Paint Palette', price: 600, desc: 'Splashes of dynamic primary pigment' },
+    { id: 'beard', name: '🧔 Hipster Beard', price: 700, desc: 'A dashing stylized chin coat' },
+    { id: 'headphones', name: '🎧 DJ Headphones', price: 800, desc: 'Neon glowing rhythmic earmuffs' },
+    { id: 'horns', name: '😈 Demon Horns', price: 900, desc: 'Sleek neon crimson spikes' },
+    { id: 'cat_ears', name: '🐱 Cat Ears', price: 1000, desc: 'High-fidelity tactical audio spikes' },
+    { id: 'eyes', name: '👀 Cyber Eyes', price: 1200, desc: 'Robotic high-tech aiming sensors' },
+    { id: 'fire_aura', name: '🔥 Fire Aura', price: 1400, desc: 'Intense simulated thermal flare field' },
+    { id: 'black_hole', name: '🌌 Black Hole', price: 1600, desc: 'Miniature swirling gravity warp' },
+    { id: 'shield', name: '🛡️ Paladin Shield', price: 1800, desc: 'Heavy structural forged protection' },
+    { id: 'ufo', name: '🛸 UFO Satellite', price: 2000, desc: 'Hovering alien technological scout' },
+    { id: 'crown', name: '💎 Diamond Crown', price: 2500, desc: 'High society crystal crown of royalty' },
+    { id: 'lightning', name: '⚡ Lightning Rod', price: 3000, desc: 'Static high-voltage discharge stems' },
+    { id: 'golden_cape', name: '👑 Golden Cape', price: 3500, desc: 'Luminous dynamic gold weave trail' },
+    { id: 'neon_ring', name: '⭕ Neon Ring', price: 4000, desc: 'A laser thin cyan outer barrier' },
+    { id: 'bat_wings', name: '🦇 Bat Wings', price: 4500, desc: 'Gothic night creature wings' },
+    { id: 'top_hat', name: '🎩 Top Hat', price: 5000, desc: 'A perfect dapper gentleman look' },
+    { id: 'monocle', name: '🧐 Monocle', price: 5500, desc: 'Classy Victorian eyepiece aura' },
+    { id: 'mustache', name: '👨 Mustache', price: 6000, desc: 'Finely curled barbershop whiskers' },
+    { id: 'wizard_hat', name: '🧙 Wizard Hat', price: 6500, desc: 'Starred hat overflowing with mana' },
+    { id: 'pirate_patch', name: '🏴‍☠️ Eye Patch', price: 7000, desc: 'Corsair leather optics patch' },
+    { id: 'angel_wings', name: '🪶 Angel Wings', price: 7500, desc: 'Pure white feathered dynamic flight wings' },
+    { id: 'alien_antenna', name: '👽 Antennae', price: 8000, desc: 'Receives interstellar signal processing' },
+    { id: 'ninja_mask', name: '🥷 Shinobi Mask', price: 8500, desc: 'Stealth cloth wrapped face shield' },
+    { id: 'bubble_shield', name: '🫧 Bubble Hull', price: 9000, desc: 'Soapy pressurized surface skin' },
+    { id: 'donut', name: '🍩 Retro Donut', price: 10000, desc: 'Frosted pink sprinkles pastry overlay' },
+    { id: 'ice_shards', name: '❄️ Glacial Crest', price: 11000, desc: 'Sub-zero frozen crystal arrays' },
+    { id: 'toxic_waste', name: '☢️ Biohazard Rim', price: 12000, desc: 'Acidic glowing green toxic waste' },
+    { id: 'magma_core', name: '🌋 Magma Vent', price: 13000, desc: 'Molten rock vents continuously burning' },
+    { id: 'disco_ball', name: '🪩 Disco Globe', price: 14000, desc: 'Reflective structural glass mirror panels' },
+    { id: 'cactus', name: '🌵 Cactus Spike', price: 15000, desc: 'Prickly desert survival armor skin' },
+    { id: 'banana', name: '🍌 Naner Shell', price: 16000, desc: 'Potassium fueled slip coating casing' },
+    { id: 'cookie', name: '🍪 Choco Cookie', price: 17000, desc: 'Baked crisp matrix with chocolate nodes' },
+    { id: 'pumpkin', name: '🎃 Jack O Lantern', price: 18000, desc: 'Spooky carved illuminated core shell' },
+    { id: 'skull', name: '💀 Bone Helm', price: 19000, desc: 'Menacing skeletal structure frame' },
+    { id: 'money_trail', name: '💵 Cash Flow', price: 20000, desc: 'Emits legal fiat tender notes on orbit' },
+    { id: 'heart', name: '❤️ Loving Heart', price: 22000, desc: 'Pulsing romantic ruby aura lattice' },
+    { id: 'star_badge', name: '⭐ Sheriff Star', price: 24000, desc: 'Law enforcement golden metallic crest' },
+    { id: 'clockwork', name: '⚙️ Brass Gears', price: 26000, desc: 'Interlocking rotational clock mechanics' },
+    { id: 'flower', name: '🌸 Sakura Petal', price: 28000, desc: 'Soft floating zen cherry blossoms' },
+    { id: 'slime', name: '🟢 Slime Coating', price: 30000, desc: 'Gooey radioactive viscous layer' },
+    { id: 'diamond_shield', name: '💠 Prism Core', price: 32000, desc: 'Flawlessly cut refractive carbon shield' },
+    { id: 'swirl', name: '🌀 Hypno Swirl', price: 34000, desc: 'Captivating rotational vertex portal' },
+    { id: 'cloud', name: '☁️ Nimbus Cloud', price: 36000, desc: 'Fluffy dynamic low pressure vapor ring' },
+    { id: 'dragon', name: '🐲 Dragon Scale', price: 38000, desc: 'Impenetrable mythical ancient plating' },
+    { id: 'robot_arm', name: '🤖 Servo Claw', price: 40000, desc: 'Hydraulic titanium mechanical joint attachment' },
+    { id: 'gemstone', name: '🔮 Ruby Shard', price: 42000, desc: 'Floating red physical mana cluster' },
+    { id: 'potion', name: '🧪 Serum X', price: 44000, desc: 'Experimental volatile chemical container' },
+    { id: 'feather', name: '🪶 Falcon Quill', price: 46000, desc: 'Aerodynamic stabilizer speed quill' },
+    { id: 'guitar', name: '🎸 Shredder Axe', price: 48000, desc: 'Hard rock neon electric sound board' },
+    { id: 'compass', name: '🧭 Mariner Dial', price: 50000, desc: 'Navigational magnetic iron pointer' },
+    { id: 'chess_king', name: '♔ Royal Monarch', price: 55000, desc: 'Ivory carved grandmaster chess piece' },
+    { id: 'anchor', name: '⚓ Heavy Iron', price: 60000, desc: 'Deep seafloor mooring ballast chain' },
+    { id: 'dynamite', name: '🧨 TNT Bundle', price: 65000, desc: 'Unstable nitro fuse ticking down' },
+    { id: 'propeller', name: '🚁 Whirlybird', price: 70000, desc: 'Ceiling mounted rotational kinetic fan' },
+    { id: 'emerald', name: '💚 Rupee Core', price: 75000, desc: 'Geothermal rich green valuable mineral' },
+    { id: 'dice', name: '🎲 High Roller', price: 80000, desc: 'Perfect cubic numerical hazard matrix' },
+    { id: 'cyber_sword', name: '🗡️ Plasma Blade', price: 85000, desc: 'Energy laser beam parrying edge' },
+    { id: 'phoenix', name: '🦅 Solar Phoenix', price: 90000, desc: 'Reborn burning legendary avian companion' },
+    { id: 'dark_matter', name: '⚛️ Anti Matter', price: 100000, desc: 'Volatile cosmic dimensional tear fluid' },
+    { id: 'infinity_gauntlet', name: '🎴 Cosmic Mitt', price: 125000, desc: 'Socketed with elemental node drivers' },
+    { id: 'singularity', name: '🪐 Event Horizon', price: 150000, desc: 'Absolute spatial physics termination node' },
+    { id: 'manik_blessing', name: '✨ Manik’s Infinite Blessing', price: 250000, desc: 'The final, supreme celestial core engineering upgrade' }
+];
+
+let shopPage = 0;
+const shopItemsPerPage = 6;
+
+let achievementPage = 0;
+const achievementsPerPage = 6;
+
+
+let currentPaddleSkin = 0, currentBallSkin = 0, currentTrailSkin = 0, currentArenaTheme = 0;
+
+const paddleSkins = [
+ {name:'Cyber Cyan', color:'#00e5ff', glow:'rgba(0,229,255,0.4)'},
+ {name:'Gold Elite', color:'#ffc857', glow:'rgba(255,200,87,0.4)'},
+ {name:'Royal Purple', color:'#9b5cff', glow:'rgba(155,92,255,0.4)'},
+ {name:'Matrix Emerald', color:'#39ff14', glow:'rgba(57,255,20,0.4)'}
+];
+const ballSkins = [
+ {name:'⚡ Energy Core', color:'#ffffff', outer:'#00e5ff'},
+ {name:'🔥 Plasma Core', color:'#ffffff', outer:'#ff3366'},
+ {name:'💎 Diamond Glow', color:'#e0f7fa', outer:'#ffffff'}
+];
+const trailSkins = [
+ {name:'Neon Spark', type:'sparks'},
+ {name:'Quantum Smoke', type:'smoke'},
+ {name:'Elite Shards', type:'shards'}
+];
+
+
+const arenaThemes = [
+ {name:'Cyber Grid X', bg1:'#060913', bg2:'#020306', accent:'#00e5ff', grid:true, gridSize:30, waves:false, rings:true},
+ {name:'Hyper Nebula', bg1:'#17052e', bg2:'#03000a', accent:'#ff00ff', grid:false, gridSize:50, waves:true, waveSpeed:0.003, rings:false},
+ {name:'Digital Matrix Overdrive', bg1:'#021102', bg2:'#000200', accent:'#39ff14', grid:true, gridSize:20, waves:false, codeRain:true},
+ {name:'Abyssal Trench', bg1:'#021622', bg2:'#00050a', accent:'#00ffcc', grid:false, gridSize:40, waves:true, waveSpeed:0.008, rings:true}
+];
+
+const menuCards = [
+    {id:'ai', title:'▶ VS COMPUTER AI', desc:'Face the neural adaptation engine', x:120, y:230, w:500, h:90, hover:1, lift:0},
+    {id:'local', title:'⚔ LOCAL MULTIPLAYER', desc:'Dynamic single-control layout mapping', x:120, y:340, w:500, h:90, hover:1, lift:0},
+    {id:'custom', title:'✦ CUSTOMIZE MATRIX', desc:'Modify cores, skins, trails, and themes', x:120, y:450, w:500, h:90, hover:1, lift:0},
+    {id:'settings', title:'⚙ SETTINGS ENGINE', desc:'Fine-tune performance and configurations', x:120, y:560, w:500, h:90, hover:1, lift:0},
+    {id:'shop', title:'🛒 ACCESSORY SHOP', desc:'Spend Ultrix on beautiful upgrades', x:660, y:230, w:500, h:90, hover:1, lift:0},
+    {id:'achievements', title:'🏆 TROPHY CABINET [A]', desc:'View and display performance milestones', x:660, y:340, w:500, h:90, hover:1, lift:0}
+];
+
+const customTabs = [
+ {x:140, y:580, w:220, h:55, label:'Paddle Skin', hover:1},
+ {x:390, y:580, w:220, h:55, label:'Ball Core', hover:1},
+ {x:640, y:580, w:220, h:55, label:'Trail Style', hover:1},
+ {x:890, y:580, w:220, h:55, label:'Arena Theme', hover:1}
+];
+
+const settingsItems = [
+    {id:'sfx', label:'SFX Volume', x:390, y:240, w:500, h:60, hover:1},
+    {id:'music', label:'Music Volume', x:390, y:320, w:500, h:60, hover:1},
+    {id:'motion', label:'Motion Blur', x:390, y:400, w:500, h:60, hover:1},
+    {id:'fps', label:'FPS Counter', x:390, y:480, w:500, h:60, hover:1},
+    {id:'diff', label:'AI Difficulty', x:390, y:560, w:500, h:60, hover:1}
+];
+
+const backBtn = {x:540, y:650, w:200, h:45, hover:1};
+const prevBtn = {x:140, y:550, w:120, h:45, hover:1};
+const nextBtn = {x:1020, y:550, w:120, h:45, hover:1};
+
+
+const left = {x:40, y:295, w:20, h:130, s:8, targetY:295};
+const right = {x:1220, y:295, w:20, h:130, s:8, targetY:295};
+const ball = {x:640, y:360, r:11, vx:0, vy:0, baseSpeed:3.2, scaleX:1, scaleY:1, targetScaleX:1, targetScaleY:1, flash:0, failedHit: false};
+
+let keys = {};
+let mouseX = 0, mouseY = 0;
+let particles = [];
+let ambientDust = [];
+
+for(let i=0; i<60; i++) {
+    ambientDust.push({ x: Math.random()*1280, y: Math.random()*720, s: Math.random()*1.2 + 0.3, seed: Math.random()*100 });
+}
+
+
+const audioCtx = new(window.AudioContext||window.webkitAudioContext)();
+let bgMusicNode = null;
+
+function playTone(freq, type, duration, vol, endFreq=null) {
+    try {
+        let osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+        osc.type = type; osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        if(endFreq) osc.frequency.exponentialRampToValueAtTime(endFreq, audioCtx.currentTime + duration);
+        gain.gain.setValueAtTime(vol * config.sfxVol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.00001, duration);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(); osc.stop(audioCtx.currentTime + duration);
+    } catch(e){}
+}
+
+function startAudioContext() { if (audioCtx.state === 'suspended') audioCtx.resume(); }
+
+function updateMusic() {
+    try {
+        if(bgMusicNode) { bgMusicNode.disconnect(); bgMusicNode = null; }
+        if(config.musicVol === 0) return;
+        let bufferSize = 4096 * 4;
+        bgMusicNode = audioCtx.createScriptProcessor(bufferSize, 0, 1);
+        let phase = 0, beatCount = 0;
+        
+        bgMusicNode.onaudioprocess = function(e) {
+            let out = e.outputBuffer.getChannelData(0);
+            let rallyFactor = 1 + (rallyCombo * 0.05); 
+            let speedFactor = 1 + (Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy) * 0.03);
+            let matchPointFactor = (ls === WINNING_SCORE - 1 || rs === WINNING_SCORE - 1) ? 1.4 : 1.0;
+            
+            let baseFreq = 110;
+            const prog = [110, 110, 98, 98, 130, 130, 87, 87];
+            let currentFreq = prog[Math.floor(beatCount / 4) % prog.length];
+            
+            currentFreq = currentFreq * rallyFactor * speedFactor * matchPointFactor;
+            if (currentFreq > 1200) currentFreq = 1200; 
+            
+            for (let i = 0; i < bufferSize; i++) {
+                phase += (2 * Math.PI * currentFreq) / audioCtx.sampleRate;
+                let sample = Math.sin(phase) * 0.4 + Math.sin(phase * 0.5) * 0.3; 
+                if ((i + beatCount * bufferSize) % (audioCtx.sampleRate / 4) < 400) sample += (Math.random() - 0.5) * 0.15;
+                out[i] = sample * config.musicVol;
+            }
+            beatCount++;
+        };
+        bgMusicNode.connect(audioCtx.destination);
+    } catch(e){}
+}
+
+function executeMidMatchExit() {
+    if(earnedThisMatch > 0) { ultrix += earnedThisMatch; }
+    saveToStorage();
+    earnedThisMatch = 0;
+    expEarnedThisMatch = 0;
+    changeState('menu');
+}
+
+
+document.addEventListener('keydown', e => {
+    startAudioContext();
+    const k = e.key.toLowerCase(); keys[k] = true;
+    if(e.key==='ArrowUp'||e.key==='ArrowDown') keys[e.key] = true;
+
+    if(state === 'menu') {
+        if(e.key === '1') { gameMode='ai'; changeState('game'); resetMatch(); }
+        if(e.key === '2') { gameMode='local'; changeState('game'); resetMatch(); }
+        if(e.key === '3') changeState('custom');
+        if(e.key === '4') changeState('settings');
+        if(k === 'a') { achievementPage = 0; changeState('achievements'); }
+    } else if(state === 'game') {
+        if(e.code === 'Space') { paused = !paused; playTone(400, 'triangle', 0.1, 0.5); }
+        if(e.key === 'Escape') executeMidMatchExit();
+    } else if(['custom','settings','shop','victory','achievements'].includes(state)) {
+        if(e.key === 'Escape') changeState('menu');
+    }
+});
+
+document.addEventListener("keyup", e => {
+    const k = e.key.toLowerCase(); keys[k] = false;
+    if(e.key==='ArrowUp'||e.key==='ArrowDown') keys[e.key] = false;
+});
+
+c.addEventListener('mousemove', e => {
+    const r = c.getBoundingClientRect();
+    mouseX = (e.clientX - r.left) * (c.width / r.width);
+    mouseY = (e.clientY - r.top) * (c.height / r.height);
+});
+
+c.onclick = () => {
+    startAudioContext();
+    
+    if(state === 'menu') {
+        playTone(600, 'sine', 0.04, 0.4, 900);
+        menuCards.forEach(card => {
+            if(mouseX>card.x && mouseX<card.x+card.w && mouseY>card.y && mouseY<card.y+card.h) {
+                if(card.id === 'ai') { gameMode='ai'; changeState('game'); resetMatch(); }
+                if(card.id === 'local') { gameMode='local'; changeState('game'); resetMatch(); }
+                if(card.id === 'custom') changeState('custom');
+                if(card.id === 'settings') changeState('settings');
+                if(card.id === 'shop') { shopPage = 0; changeState('shop'); }
+                if(card.id === 'achievements') { achievementPage = 0; changeState('achievements'); }
+            }
+        });
+    }
+    else if(state === 'custom') {
+        playTone(600, 'sine', 0.04, 0.4, 900);
+        if(mouseX>backBtn.x && mouseX<backBtn.x+backBtn.w && mouseY>backBtn.y && mouseY<backBtn.y+backBtn.h) changeState('menu');
+        customTabs.forEach((t, idx) => {
+            if(mouseX>t.x && mouseX<t.x+t.w && mouseY>t.y && mouseY<t.y+t.h) {
+                if(idx === 0) currentPaddleSkin = (currentPaddleSkin + 1) % paddleSkins.length;
+                if(idx === 1) currentBallSkin = (currentBallSkin + 1) % ballSkins.length;
+                if(idx === 2) currentTrailSkin = (currentTrailSkin + 1) % trailSkins.length;
+                if(idx === 3) { currentArenaTheme = (currentArenaTheme + 1) % arenaThemes.length; evalTravelerAchievement(); }
+            }
+        });
+    }
+    else if(state === 'shop') {
+        let startIdx = shopPage * shopItemsPerPage;
+        let endIdx = Math.min(startIdx + shopItemsPerPage, shopItems.length);
+        let visibleItems = shopItems.slice(startIdx, endIdx);
+
+        visibleItems.forEach((item, localIdx) => {
+            let itemX = 140 + (localIdx % 2) * 520, itemY = 150 + Math.floor(localIdx / 2) * 122;
+            if(mouseX > itemX && mouseX < itemX + 480 && mouseY > itemY && mouseY < itemY + 105) {
+                if(ownedAccessories.includes(item.id)) {
+                    equippedAccessory = (equippedAccessory === item.id) ? 'none' : item.id;
+                    playTone(1200, 'sine', 0.12, 0.5, 800);
+                } else if(ultrix >= item.price) {
+                    ultrix -= item.price;
+                    ownedAccessories.push(item.id);
+                    equippedAccessory = item.id;
+                    playTone(880, 'sine', 0.25, 0.6, 1500);
+                    if (ownedAccessories.length >= 20) triggerAchievement('fashion_guru');
+                    evalCollectorAchievement();
+                } else {
+                    playTone(150, 'sawtooth', 0.2, 0.6);
+                }
+                if (ultrix >= 10000) triggerAchievement('ultrix_hoarder');
+                if (ultrix >= 100000) triggerAchievement('capitalist');
+                saveToStorage();
+            }
+        });
+
+        if(shopPage > 0 && mouseX>prevBtn.x && mouseX<prevBtn.x+prevBtn.w && mouseY>prevBtn.y && mouseY<prevBtn.y+prevBtn.h) {
+            playTone(600, 'sine', 0.04, 0.4, 900); shopPage--;
+        }
+        if(endIdx < shopItems.length && mouseX>nextBtn.x && mouseX<nextBtn.x+nextBtn.w && mouseY>nextBtn.y && mouseY<nextBtn.y+nextBtn.h) {
+            playTone(600, 'sine', 0.04, 0.4, 900); shopPage++;
+        }
+        if(mouseX>backBtn.x && mouseX<backBtn.x+backBtn.w && mouseY>backBtn.y && mouseY<backBtn.y+backBtn.h) {
+            playTone(600, 'sine', 0.04, 0.4, 900); changeState('menu');
+        }
+    }
+    else if(state === 'achievements') {
+        let keysArr = Object.keys(achievementsRegistry);
+        let startIdx = achievementPage * achievementsPerPage;
+        let endIdx = Math.min(startIdx + achievementsPerPage, keysArr.length);
+
+        if(achievementPage > 0 && mouseX>prevBtn.x && mouseX<prevBtn.x+prevBtn.w && mouseY>prevBtn.y && mouseY<prevBtn.y+prevBtn.h) {
+            playTone(600, 'sine', 0.04, 0.4, 900); achievementPage--;
+        }
+        if(endIdx < keysArr.length && mouseX>nextBtn.x && mouseX<nextBtn.x+nextBtn.w && mouseY>nextBtn.y && mouseY<nextBtn.y+nextBtn.h) {
+            playTone(600, 'sine', 0.04, 0.4, 900); achievementPage++;
+        }
+        if(mouseX>backBtn.x && mouseX<backBtn.x+backBtn.w && mouseY>backBtn.y && mouseY<backBtn.y+backBtn.h) {
+            playTone(600, 'sine', 0.04, 0.4, 900); changeState('menu');
+        }
+    }
+    else if(state === 'settings') {
+        playTone(600, 'sine', 0.04, 0.4, 900);
+        if(mouseX>backBtn.x && mouseX<backBtn.x+backBtn.w && mouseY>backBtn.y && mouseY<backBtn.y+backBtn.h) changeState('menu');
+        settingsItems.forEach(item => {
+            if(mouseX>item.x && mouseX<item.x+item.w && mouseY>item.y && mouseY<item.y+item.h) {
+                if(item.id === 'sfx') config.sfxVol = config.sfxVol >= 1 ? 0 : config.sfxVol + 0.25;
+                if(item.id === 'music') { config.musicVol = config.musicVol >= 0.6 ? 0 : config.musicVol + 0.15; updateMusic(); }
+                if(item.id === 'motion') config.motionBlur = !config.motionBlur;
+                if(item.id === 'fps') config.fpsCounter = !config.fpsCounter;
+                if(item.id === 'diff') {
+                    if(config.difficulty === 'Normal') config.difficulty = 'Expert';
+                    else if(config.difficulty === 'Expert') config.difficulty = 'Impossible';
+                    else config.difficulty = 'Normal';
+                }
+            }
+        });
+    }
+    else if(['victory'].includes(state)) {
+        playTone(600, 'sine', 0.04, 0.4, 900);
+        if(mouseX>backBtn.x && mouseX<backBtn.x+backBtn.w && mouseY>backBtn.y && mouseY<backBtn.y+backBtn.h) changeState('menu');
+    }
+};
+
+function resetMatch() {
+    ls = 0; rs = 0; rallyCombo = 0; highestCombo = 0; fastestHit = 0; totalHits = 0;
+    leftPaddleHits = 0; leftPaddleMisses = 0; earnedThisMatch = 0; expEarnedThisMatch = 0;
+    maxDeficitReached = 0; lastHitWasWall = false; wallHitsThisPoint = 0;
+    matchStartTime = performance.now();
+    left.y = 295; right.y = 295;
+    
+    let now = new Date();
+    if(now.getHours() >= 0 && now.getHours() < 4) triggerAchievement('insomniac');
+    if(gameMode === 'local') triggerAchievement('local_gladiator');
+    
+    evalTravelerAchievement();
+    resetBall();
+}
+
+function resetBall() {
+    ball.x = 640; ball.y = 360;
+    rallyCombo = 0;
+    lastHitWasWall = false;
+    wallHitsThisPoint = 0;
+    ball.failedHit = false;
+    ball.targetScaleX = 1; ball.targetScaleY = 1; ball.scaleX = 1; ball.scaleY = 1;
+    let dir = Math.random() > .5 ? 1 : -1;
+    ball.vx = dir * ball.baseSpeed;
+    ball.vy = (Math.random() * 2) - 1.0;
+}
+
+function evalTravelerAchievement() {
+    if (!playedThemes.includes(currentArenaTheme)) { playedThemes.push(currentArenaTheme); saveToStorage(); }
+    if (playedThemes.length >= 4) triggerAchievement('traveler');
+}
+
+function evalCollectorAchievement() {
+    let allUnlocked = shopItems.every(item => ownedAccessories.includes(item.id));
+    if (allUnlocked) triggerAchievement('collector');
+}
+
+function createImpactParticles(x, y, col, count=20, speedMultiplier=0.8) {
+    let type = trailSkins[currentTrailSkin].type;
+    for(let i=0; i<count; i++){
+        particles.push({
+            x, y,
+            vx: (Math.random() * 10 - 5) * speedMultiplier,
+            vy: (Math.random() * 10 - 5) * speedMultiplier,
+            life: 35, maxLife: 35,
+            size: Math.random() * 4 + 1,
+            type: type === 'shards' ? 'shards' : 'sparks',
+            col: col
+        });
+    }
+}
+
+function createTrailParticle() {
+    let type = trailSkins[currentTrailSkin].type;
+    let pColor = paddleSkins[currentPaddleSkin].color;
+    if(equippedAccessory === 'golden_cape') pColor = `rgba(255, 215, 0, ${Math.random() * 0.7 + 0.3})`;
+
+    particles.push({
+        x: ball.x, y: ball.y,
+        vx: (Math.random() * 1.5 - 0.75), vy: (Math.random() * 1.5 - 0.75),
+        life: type === 'smoke' ? 45 : 22,
+        maxLife: type === 'smoke' ? 45 : 22,
+        size: type === 'shards' ? Math.random() * 4 + 2 : Math.random() * 3 + 1,
+        type: type,
+        col: type === 'smoke' ? 'rgba(100,115,130,0.12)' : pColor
+    });
+}
+
+
+function update() {
+    globalTime += 0.016;
+    stateAlpha += (targetStateAlpha - stateAlpha) * 0.12;
+    if(stateAlpha < 0.02 && pendingState) { state = pendingState; pendingState = null; targetStateAlpha = 1; }
+
+    if (activeNotification) {
+        notificationTimer--;
+        if (notificationTimer <= 0) activeNotification = null;
+    } else if (notificationQueue.length > 0) {
+        activeNotification = notificationQueue.shift();
+        notificationTimer = 150;
+        playTone(880, 'sine', 0.1, 0.4);
+        setTimeout(() => playTone(1320, 'sine', 0.15, 0.4), 80);
+    }
+
+    if (state === 'intro') { 
+        introTimer += 1; 
+        if (introTimer > 540) changeState('menu'); 
+        return; 
+    }
+    
+    if (state === 'menu') {
+        menuCards.forEach(c => {
+            let over = (mouseX>c.x && mouseX<c.x+c.w && mouseY>c.y && mouseY<c.y+c.h);
+            c.lift += ((over ? -8 : 0) - c.lift) * 0.15;
+        });
+    }
+
+    if (state !== 'game' || paused) return;
+
+    if (goalCinematicTimer > 0) {
+        goalCinematicTimer--;
+        if (goalCinematicTimer === 0) {
+            if (ls >= WINNING_SCORE || rs >= WINNING_SCORE) {
+                if (ls > highScores.leftMax) highScores.leftMax = ls;
+                if (rs > highScores.rightMax) highScores.rightMax = rs;
+                ultrix += earnedThisMatch;
+                
+                if (ls >= WINNING_SCORE && gameMode === 'ai') {
+                    let winBonus = 1000;
+                    if (config.difficulty === 'Expert') winBonus = 1500;
+                    if (config.difficulty === 'Impossible') winBonus = 2500;
+                    expEarnedThisMatch += winBonus;
+                    addExp(winBonus);
+                    
+                    if (totalHits >= 10) triggerAchievement('first_contact');
+                    if (leftPaddleMisses === 0) triggerAchievement('perfection');
+                    if (rs === 0) triggerAchievement('unstoppable');
+                    if (maxDeficitReached >= 5) triggerAchievement('comeback_king');
+                    
+                    let accuracy = leftPaddleHits / (leftPaddleHits + leftPaddleMisses || 1);
+                    if (accuracy >= 0.90) triggerAchievement('precision');
+
+                    if (config.difficulty === 'Expert') triggerAchievement('ai_slayer');
+                    if (config.difficulty === 'Impossible') {
+                        triggerAchievement('ultimate_champ');
+                        if ((ls - rs) >= 8) triggerAchievement('god_slayer');
+                    }
+                }
+                saveToStorage();
+                earnedThisMatch = 0; 
+                changeState('victory');
+            } else {
+                resetBall();
+            }
+        }
+        particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life--; });
+        particles = particles.filter(p => p.life > 0);
+        if (screenShake > 0) screenShake -= 0.1;
+        return; 
+    }
+
+    let ticks = 2; 
+    for(let t=0; t<ticks; t++) {
+        if(gameMode === 'local') {
+            if(keys["w"]) left.targetY -= left.s;
+            if(keys["s"]) left.targetY += left.s;
+            if(keys["arrowup"]) right.targetY -= right.s;
+            if(keys["arrowdown"]) right.targetY += right.s;
+        } else {
+            if(keys["w"] || keys["arrowup"]) left.targetY -= left.s;
+            if(keys["s"] || keys["arrowdown"]) left.targetY += left.s;
+            let diffModifier = config.difficulty === 'Normal' ? 0.72 : config.difficulty === 'Expert' ? 0.98 : 1.4;
+            let target = ball.y - (right.h / 2);
+            let diff = target - right.y;
+            let aiSpeed = Math.min(Math.abs(diff), right.s * (1 + rallyCombo * 0.05) * diffModifier);
+            right.targetY += Math.sign(diff) * aiSpeed;
+        }
+
+        left.y += (left.targetY - left.y) * 0.24; right.y += (right.targetY - right.y) * 0.24;
+        left.y = Math.max(15, Math.min(c.height - left.h - 15, left.y));
+        right.y = Math.max(15, Math.min(c.height - right.h - 15, right.y));
+        left.targetY = left.y; right.targetY = right.y;
+
+        if (ball.vx < 0 && ball.x < left.x - 10 && !ball.failedHit) { leftPaddleMisses++; ball.failedHit = true; }
+        ball.x += ball.vx * 0.5; ball.y += ball.vy * 0.5;
+
+        ball.scaleX += (ball.targetScaleX - ball.scaleX) * 0.15; ball.scaleY += (ball.targetScaleY - ball.scaleY) * 0.15;
+        ball.targetScaleX = 1; ball.targetScaleY = 1;
+
+        if (Math.random() > 0.35) createTrailParticle();
+
+        if((ball.y < ball.r + 15 && ball.vy < 0) || (ball.y > c.height - ball.r - 15 && ball.vy > 0)){
+            ball.vy *= -1; ball.targetScaleY = 0.7; ball.targetScaleX = 1.2;
+            playTone(360, 'sine', 0.08, 0.4);
+            screenShake = Math.max(screenShake, 1.5);
+            lastHitWasWall = true; wallHitsThisPoint++;
+            if (wallHitsThisPoint >= 10) triggerAchievement('wall_hugg');
+        }
+
+        
+        if(ball.x - ball.r < left.x + left.w && ball.y > left.y && ball.y < left.y + left.h && ball.vx < 0){
+            let hitRelativeY = (ball.y - left.y) / left.h;
+            let angle = (hitRelativeY - 0.5) * 1.2; 
+            rallyCombo++; totalHits++; leftPaddleHits++;
+            lastHitWasWall = false;
+            if(rallyCombo > highestCombo) highestCombo = rallyCombo;
+            if (rallyCombo >= 25) triggerAchievement('rally_master');
+
+            earnedThisMatch += (20 * rallyCombo);
+            
+            if (gameMode === 'ai') {
+                let hitGainedExp = 25 + (rallyCombo * 2);
+                expEarnedThisMatch += hitGainedExp;
+                addExp(hitGainedExp);
+            }
+
+            let currentSpeed = ball.baseSpeed + (rallyCombo * 0.22);
+            if(currentSpeed > fastestHit) fastestHit = currentSpeed;
+
+            ball.vx = Math.cos(angle) * currentSpeed; ball.vy = Math.sin(angle) * currentSpeed;
+            ball.targetScaleX = 0.6; ball.targetScaleY = 1.4; screenShake = Math.max(screenShake, 2.5); ball.flash = 1.0;
+            createImpactParticles(ball.x - ball.r, ball.y, paddleSkins[currentPaddleSkin].color, 20, 0.9);
+            
+            
+            playTone(880, 'triangle', 0.12, 0.6, 220);
+        }
+
+        
+        if(ball.x + ball.r > right.x && ball.y > right.y && ball.y < right.y + right.h && ball.vx > 0){
+            let hitRelativeY = (ball.y - right.y) / right.h;
+            let angle = (hitRelativeY - 0.5) * 1.2;
+            rallyCombo++; totalHits++;
+            lastHitWasWall = false;
+            if(rallyCombo > highestCombo) highestCombo = rallyCombo;
+
+            earnedThisMatch += (20 * rallyCombo);
+            let currentSpeed = ball.baseSpeed + (rallyCombo * 0.22);
+            if(currentSpeed > fastestHit) fastestHit = currentSpeed;
+
+            ball.vx = -Math.cos(angle) * currentSpeed; ball.vy = Math.sin(angle) * currentSpeed;
+            ball.targetScaleX = 0.6; ball.targetScaleY = 1.4; screenShake = Math.max(screenShake, 2.5); ball.flash = 1.0;
+            createImpactParticles(ball.x + ball.r, ball.y, paddleSkins[currentPaddleSkin].color, 20, 0.9);
+            
+            
+            playTone(880, 'triangle', 0.12, 0.6, 220);
+        }
+
+        if(ball.x < 0 && goalCinematicTimer === 0) { 
+            rs++; goalScorer = gameMode === 'ai' ? 'COMPUTER' : 'PLAYER 2'; 
+            let currentDeficit = rs - ls; if (currentDeficit > maxDeficitReached) maxDeficitReached = currentDeficit;
+            ball.failedHit = true; 
+            goalAnnouncementText = rs - ls >= 5 ? `${goalScorer} IS DOMINATING THE CORE MATRIX!` : `${goalScorer} SCORES A CRITICAL NODE!`;
+            triggerGoalSequence(); 
+            break;
+        }
+        if(ball.x > c.width && goalCinematicTimer === 0) { 
+            ls++; goalScorer = 'PLAYER 1';
+            if (lastHitWasWall) triggerAchievement('lucky_bounce');
+            ball.failedHit = true; 
+            
+            if (gameMode === 'ai') {
+                let scoreGainedExp = 120;
+                expEarnedThisMatch += scoreGainedExp;
+                addExp(scoreGainedExp);
+            }
+
+            goalAnnouncementText = ls - rs >= 5 ? `PLAYER 1 IS ABSOLUTELY DOMINATING!` : `PLAYER 1 SLAMS THE WINNING NODE!`;
+            triggerGoalSequence(); 
+            break;
+        }
+    }
+
+    particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life--; });
+    particles = particles.filter(p => p.life > 0);
+    if (screenShake > 0) screenShake -= 0.1;
+    if (ball.flash > 0) ball.flash -= 0.05;
+}
+
+function triggerGoalSequence() {
+    goalCinematicTimer = 110; 
+    screenShake = 12.0; 
+    createImpactParticles(ball.x, ball.y, '#ffffff', 50, 2.5);
+    playTone(100, 'sawtooth', 0.4, 0.8, 40);
+    setTimeout(() => playTone(60, 'sawtooth', 0.3, 0.6), 100);
+}
+
+
+function drawGlassPanel(x, y, w, h, r, hover=1, lift=0, isBackBtn=false) {
+    ctx.save(); ctx.translate(0, lift);
+    ctx.shadowBlur = hover * 22; ctx.shadowColor = isBackBtn ? 'rgba(255, 51, 102, 0.6)' : arenaThemes[currentArenaTheme].accent + '88';
+    ctx.fillStyle = 'rgba(25, 38, 58, 0.7)'; ctx.strokeStyle = isBackBtn ? '#ff3366' : arenaThemes[currentArenaTheme].accent;
+    ctx.lineWidth = 2.2; ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); ctx.stroke(); ctx.restore();
+}
+
+function drawGlowSphere(x, y, r, col) {
+    let g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, col); g.addColorStop(1, "transparent");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI*2); ctx.fill();
+}
+
+function renderBallAccessory(x, y, radius) {
+    if (equippedAccessory === 'none') return;
+    ctx.save(); ctx.translate(x, y);
+    ctx.fillStyle = "#fff"; ctx.font = "14px Outfit"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    let matchedItem = shopItems.find(i => i.id === equippedAccessory);
+    if(matchedItem) {
+        let icon = matchedItem.name.split(" ")[0];
+        ctx.fillText(icon, 0, -radius - 2);
+    }
+    ctx.restore();
+}
+
+
+function draw() {
+    ctx.save();
+    if (screenShake > 0) {
+        ctx.translate((Math.random() - 0.5) * screenShake, (Math.random() - 0.5) * screenShake);
+    }
+
+    if (config.motionBlur && state === 'game') {
+        ctx.fillStyle = 'rgba(3, 7, 10, 0.22)'; ctx.fillRect(0, 0, c.width, c.height);
+    } else {
+        ctx.clearRect(0, 0, c.width, c.height);
+    }
+
+    let currentTheme = arenaThemes[currentArenaTheme];
+    let bg = ctx.createLinearGradient(0, 0, 0, c.height);
+    bg.addColorStop(0, currentTheme.bg1); bg.addColorStop(1, currentTheme.bg2);
+    ctx.fillStyle = bg;
+    if (!config.motionBlur || state !== 'game') ctx.fillRect(0, 0, c.width, c.height);
+
+    ambientDust.forEach(d => {
+        let finalX = (d.x + (performance.now() * 0.02 * d.s)) % c.width;
+        ctx.fillStyle = `rgba(255, 255, 255, ${0.15 * d.s})`;
+        ctx.fillRect(finalX, d.y + Math.sin(globalTime + d.seed) * 15, d.s * 2.5, d.s * 2.5);
+    });
+
+    
+    if (currentTheme.grid) {
+        ctx.strokeStyle = currentTheme.accent + '0a'; ctx.lineWidth = 1;
+        let size = currentTheme.gridSize || 40;
+        for (let i = 0; i < c.width; i += size) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, c.height); ctx.stroke(); }
+        for (let j = 0; j < c.height; j += size) { ctx.beginPath(); ctx.moveTo(0, j); ctx.lineTo(c.width, j); ctx.stroke(); }
+    }
+    if (currentTheme.waves) {
+        ctx.strokeStyle = currentTheme.accent + '11'; ctx.lineWidth = 2;
+        ctx.beginPath();
+        let speed = currentTheme.waveSpeed || 0.005;
+        for (let x = 0; x < c.width; x += 10) {
+            let y = c.height / 2 + Math.sin(x * 0.004 + performance.now() * speed * 10) * 80;
+            if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+    }
+    if (currentTheme.rings) {
+        ctx.strokeStyle = currentTheme.accent + '05'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(c.width/2, c.height/2, 220 + Math.sin(globalTime)*20, 0, Math.PI*2); ctx.stroke();
+    }
+    if (currentTheme.codeRain) {
+        ctx.fillStyle = currentTheme.accent + '1c'; ctx.font = '10px monospace';
+        for(let i=0; i<20; i++) {
+            let rx = (i * 68 + Math.floor(globalTime * 30)) % c.width;
+            let ry = (i * 120 + Math.floor(globalTime * 80)) % c.height;
+            ctx.fillText(Math.random() > 0.5 ? "1" : "0", rx, ry);
+        }
+    }
+
+    ctx.globalAlpha = stateAlpha;
+
+    if (state === 'intro') {
+        ctx.textAlign = 'center';
+        if (introTimer < 360) { 
+            ctx.fillStyle = 'rgba(255,255,255,' + Math.min(1, introTimer/40) + ')';
+            ctx.font = '900 24px Outfit'; ctx.letterSpacing = '6px';
+            ctx.fillText('MANIK PRESENTS', 640, 360); 
+        } else {
+            let textAlpha = Math.min(1, (introTimer - 360)/40);
+            ctx.fillStyle = `rgba(255,255,255,${textAlpha})`;
+            ctx.font = '900 86px Cinzel'; ctx.letterSpacing = '4px';
+            ctx.shadowBlur = 40; ctx.shadowColor = currentTheme.accent;
+            ctx.fillText('PONG ELITE', 640, 350); ctx.shadowBlur = 0;
+            ctx.font = '300 20px Outfit'; ctx.fillStyle = `rgba(255,255,255,${textAlpha * 0.5})`;
+            ctx.fillText('The Ultimate Production Standard', 640, 400);
+        }
+    }
+
+    if (state === 'menu') {
+        ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '900 68px Cinzel';
+        ctx.fillText('PONG ELITE', 640, 90);
+        ctx.font = '700 18px Outfit'; ctx.fillStyle = '#ffc857';
+        ctx.fillText(`BALANCE: ${ultrix.toLocaleString()} ULTRIX COINS`, 640, 132);
+
+        let currentReq = getRequiredExp(playerLevel);
+        let barPercentage = playerLevel >= 350 ? 1.0 : playerExp / currentReq;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+        ctx.beginPath(); ctx.roundRect(440, 150, 400, 10, 5); ctx.fill();
+        ctx.fillStyle = currentTheme.accent;
+        ctx.beginPath(); ctx.roundRect(440, 150, 400 * barPercentage, 10, 5); ctx.fill();
+
+        ctx.font = '600 13px Outfit'; ctx.fillStyle = 'rgba(255,255,255,0.8)';
+        let levelStatusString = playerLevel >= 350 ? 'MAXIMUM SYNAPSE EVOLUTION' : `${playerExp.toLocaleString()} / ${currentReq.toLocaleString()} EXP`;
+        ctx.fillText(`SYSTEM RECON: LEVEL ${playerLevel}  [ ${levelStatusString} ]`, 640, 182);
+
+        menuCards.forEach((card) => {
+            drawGlassPanel(card.x, card.y, card.w, card.h, 16, card.hover, card.lift);
+            ctx.textAlign = 'left'; ctx.fillStyle = currentTheme.accent; ctx.font = '900 20px Cinzel';
+            ctx.fillText(card.title, card.x + 30, card.y + card.lift + 40);
+            ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.font = '400 13px Outfit';
+            ctx.fillText(card.desc, card.x + 30, card.y + card.lift + 64);
+        });
+
+        ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.font = '700 12px Outfit'; ctx.letterSpacing = '2px';
+        ctx.fillText('© 2026 MANIK. ALL RIGHTS RESERVED.', 640, 695);
+    }
+
+    if (state === 'shop') {
+        ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '900 44px Cinzel';
+        ctx.fillText('ULTRIX ACCESSORIES HUB', 640, 75);
+        ctx.font = '700 18px Outfit'; ctx.fillStyle = '#ffc857';
+        ctx.fillText(`WALLET: ${ultrix.toLocaleString()}  |  PAGE ${shopPage + 1} / ${Math.ceil(shopItems.length / shopItemsPerPage)}`, 640, 115);
+
+        let startIdx = shopPage * shopItemsPerPage;
+        let endIdx = Math.min(startIdx + shopItemsPerPage, shopItems.length);
+        let visibleItems = shopItems.slice(startIdx, endIdx);
+
+        visibleItems.forEach((item, localIdx) => {
+            let itemX = 140 + (localIdx % 2) * 520, itemY = 150 + Math.floor(localIdx / 2) * 122;
+            let isOwned = ownedAccessories.includes(item.id);
+            let isEquipped = equippedAccessory === item.id;
+
+            drawGlassPanel(itemX, itemY, 480, 102, 14, 1);
+            ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = '700 19px Outfit';
+            ctx.fillText(item.name, itemX + 25, itemY + 38);
+            ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = '400 13px Outfit';
+            ctx.fillText(item.desc, itemX + 25, itemY + 66);
+
+            ctx.textAlign = 'right';
+            if (isEquipped) { ctx.fillStyle = '#39ff14'; ctx.font = '900 15px Outfit'; ctx.fillText('EQUIPPED', itemX + 450, itemY + 56); }
+            else if (isOwned) { ctx.fillStyle = currentTheme.accent; ctx.font = '700 15px Outfit'; ctx.fillText('EQUIP', itemX + 450, itemY + 56); }
+            else { ctx.fillStyle = '#ffc857'; ctx.font = '900 15px Outfit'; ctx.fillText(`${item.price.toLocaleString()} 🜲`, itemX + 450, itemY + 56); }
+        });
+
+        if (shopPage > 0) {
+            drawGlassPanel(prevBtn.x, prevBtn.y, prevBtn.w, prevBtn.h, 10, prevBtn.hover);
+            ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '700 14px Outfit'; ctx.fillText('◀ PREV', prevBtn.x + prevBtn.w/2, prevBtn.y + 28);
+        }
+        if (endIdx < shopItems.length) {
+            drawGlassPanel(nextBtn.x, nextBtn.y, nextBtn.w, nextBtn.h, 10, nextBtn.hover);
+            ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '700 14px Outfit'; ctx.fillText('NEXT ▶', nextBtn.x + nextBtn.w/2, nextBtn.y + 28);
+        }
+
+        drawGlassPanel(backBtn.x, backBtn.y, backBtn.w, backBtn.h, 10, backBtn.hover, 0, true);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#ff3366'; ctx.font = '700 15px Outfit'; ctx.fillText('RETURN [ESC]', backBtn.x + backBtn.w/2, backBtn.y + 28);
+    }
+
+    if (state === 'achievements') {
+        ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '900 46px Cinzel';
+        ctx.fillText('HALL OF MILESTONES', 640, 65);
+        
+        let keysArr = Object.keys(achievementsRegistry);
+        let totalPages = Math.ceil(keysArr.length / achievementsPerPage);
+        
+        ctx.font = '600 16px Outfit'; ctx.fillStyle = currentTheme.accent;
+        ctx.fillText(`COMPLETED: ${unlockedAchievements.length} / ${keysArr.length}  |  PAGE ${achievementPage + 1} / ${totalPages}`, 640, 100);
+
+        let startIdx = achievementPage * achievementsPerPage;
+        let endIdx = Math.min(startIdx + achievementsPerPage, keysArr.length);
+        let visibleKeys = keysArr.slice(startIdx, endIdx);
+        
+        visibleKeys.forEach((key, localIdx) => {
+            let ach = achievementsRegistry[key];
+            let isUnlocked = unlockedAchievements.includes(key);
+            let col = localIdx % 2; let row = Math.floor(localIdx / 2);
+            let ax = 120 + col * 530; let ay = 140 + row * 115;
+
+            ctx.save();
+            ctx.fillStyle = isUnlocked ? 'rgba(20, 35, 55, 0.85)' : 'rgba(10, 14, 20, 0.7)';
+            ctx.strokeStyle = isUnlocked ? '#ffc857' : 'rgba(255,255,255,0.06)';
+            ctx.lineWidth = 1.8; ctx.beginPath(); ctx.roundRect(ax, ay, 510, 85, 12); ctx.fill(); ctx.stroke();
+
+            ctx.textAlign = 'left';
+            if (ach.hidden && !isUnlocked) {
+                ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.font = '700 15px Outfit';
+                ctx.fillText("❓ Secret Unlisted Achievement", ax + 25, ay + 46);
+            } else {
+                ctx.fillStyle = isUnlocked ? '#ffffff' : 'rgba(255,255,255,0.4)'; ctx.font = '700 16px Outfit';
+                ctx.fillText(ach.title, ax + 25, ay + 36);
+                ctx.fillStyle = isUnlocked ? 'rgba(255,255,255,0.7)' : 'rgba(255,255,255,0.2)'; ctx.font = '400 13px Outfit';
+                ctx.fillText(ach.desc, ax + 25, ay + 60);
+            }
+            if (isUnlocked) {
+                ctx.textAlign = 'right'; ctx.fillStyle = '#ffc857'; ctx.font = '900 12px Outfit';
+                ctx.fillText('UNLOCKED', ax + 480, ay + 46);
+            }
+            ctx.restore();
+        });
+
+        if (achievementPage > 0) {
+            drawGlassPanel(prevBtn.x, prevBtn.y, prevBtn.w, prevBtn.h, 10, prevBtn.hover);
+            ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '700 14px Outfit'; ctx.fillText('◀ PREV', prevBtn.x + prevBtn.w/2, prevBtn.y + 28);
+        }
+        if (endIdx < keysArr.length) {
+            drawGlassPanel(nextBtn.x, nextBtn.y, nextBtn.w, nextBtn.h, 10, nextBtn.hover);
+            ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '700 14px Outfit'; ctx.fillText('NEXT ▶', nextBtn.x + nextBtn.w/2, nextBtn.y + 28);
+        }
+
+        drawGlassPanel(backBtn.x, backBtn.y, backBtn.w, backBtn.h, 10, backBtn.hover, 0, true);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#ff3366'; ctx.font = '700 15px Outfit'; ctx.fillText('RETURN [ESC]', backBtn.x + backBtn.w/2, backBtn.y + 28);
+    }
+
+    if (state === 'custom') {
+        ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '900 52px Cinzel';
+        ctx.fillText('SKIN CUSTOMIZER', 640, 100);
+        drawGlassPanel(515, 180, 250, 180, 20, 1);
+
+        let bCore = ballSkins[currentBallSkin];
+        drawGlowSphere(640, 270, 50, bCore.outer + 'aa');
+        ctx.fillStyle = bCore.color; ctx.beginPath(); ctx.arc(640, 270, 15, 0, Math.PI*2); ctx.fill();
+        renderBallAccessory(640, 270, 15);
+
+        ctx.fillStyle = '#fff'; ctx.font = '900 20px Cinzel';
+        ctx.fillText(`Paddle Skin: ${paddleSkins[currentPaddleSkin].name}`, 640, 410);
+        ctx.fillText(`Ball Core: ${ballSkins[currentBallSkin].name}`, 640, 450);
+        ctx.fillText(`Trail Particle: ${trailSkins[currentTrailSkin].name}`, 640, 490);
+        ctx.fillText(`Arena Theme: ${arenaThemes[currentArenaTheme].name}`, 640, 530);
+
+        customTabs.forEach(t => {
+            drawGlassPanel(t.x, t.y, t.w, t.h, 12, t.hover);
+            ctx.fillStyle = currentTheme.accent; ctx.font = '700 16px Outfit'; ctx.fillText(t.label, t.x + t.w/2, t.y + 34);
+        });
+
+        drawGlassPanel(backBtn.x, backBtn.y, backBtn.w, backBtn.h, 10, backBtn.hover, 0, true);
+        ctx.fillStyle = '#ff3366'; ctx.font = '700 15px Outfit'; ctx.fillText('RETURN [ESC]', backBtn.x + backBtn.w/2, backBtn.y + 28);
+    }
+
+    if (state === 'settings') {
+        ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '900 52px Cinzel';
+        ctx.fillText('ENGINE SETTINGS', 640, 100);
+
+        settingsItems.forEach(item => {
+            drawGlassPanel(item.x, item.y, item.w, item.h, 12, item.hover);
+            ctx.textAlign = 'left'; ctx.fillStyle = currentTheme.accent; ctx.font = '700 18px Outfit'; ctx.fillText(item.label, item.x + 30, item.y + 36);
+            ctx.textAlign = 'right'; ctx.font = '900 18px Outfit';
+            let val = '', isDisabled = false;
+
+            if(item.id === 'sfx') { val = `${config.sfxVol * 100}%`; if(config.sfxVol === 0) isDisabled = true; }
+            if(item.id === 'music') { val = config.musicVol === 0 ? '0%' : `${Math.round(config.musicVol * 100 / 0.6)}%`; if(config.musicVol === 0) isDisabled = true; }
+            if(item.id === 'motion') { val = config.motionBlur ? 'ENABLED' : 'DISABLED'; if(!config.motionBlur) isDisabled = true; }
+            if(item.id === 'fps') { val = config.fpsCounter ? 'ACTIVE' : 'MUTED'; if(!config.fpsCounter) isDisabled = true; }
+            if(item.id === 'diff') val = config.difficulty;
+
+            ctx.fillStyle = isDisabled ? '#ff3366' : currentTheme.accent; ctx.fillText(val, item.x + item.w - 30, item.y + 36);
+        });
+
+        drawGlassPanel(backBtn.x, backBtn.y, backBtn.w, backBtn.h, 10, backBtn.hover, 0, true);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#ff3366'; ctx.font = '700 15px Outfit'; ctx.fillText('RETURN [ESC]', backBtn.x + backBtn.w/2, backBtn.y + 28);
+    }
+
+    if (state === 'game') {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.05)"; ctx.lineWidth = 4; ctx.setLineDash([10, 15]);
+        ctx.beginPath(); ctx.moveTo(c.width/2, 0); ctx.lineTo(c.width/2, c.height); ctx.stroke(); ctx.setLineDash([]);
+
+        ctx.textAlign = 'center'; ctx.font = "900 120px Cinzel"; ctx.fillStyle = "rgba(255,255,255,0.04)";
+        ctx.fillText(ls, 450, 200); ctx.fillText(rs, 830, 200);
+
+        ctx.font = '700 15px Outfit'; ctx.fillStyle = '#ffc857';
+        
+        let gameHudTrackingText = gameMode === 'ai' ? `  |  +${expEarnedThisMatch.toLocaleString()} MATCH EXP` : '';
+        ctx.fillText(`EARNED THIS MATCH: +${earnedThisMatch.toLocaleString()} ULTRIX${gameHudTrackingText}`, 640, 35);
+        
+        let comboPulse = 1.0 + Math.sin(performance.now()*0.01)*0.05 * (rallyCombo>5?1:0);
+        ctx.save(); ctx.translate(640, 70); ctx.scale(comboPulse, comboPulse);
+        ctx.fillStyle = rallyCombo > 5 ? '#ff3366' : 'rgba(255,255,255,0.4)';
+        ctx.font = '900 16px Outfit'; ctx.fillText(`RALLY MULTIPLIER: ×${rallyCombo}`, 0, 0);
+        ctx.restore();
+
+        particles.forEach(p => {
+            ctx.globalAlpha = (p.life / p.maxLife) * stateAlpha; ctx.fillStyle = p.col; ctx.fillRect(p.x, p.y, p.size, p.size);
+        });
+        ctx.globalAlpha = stateAlpha;
+
+        let pCol = paddleSkins[currentPaddleSkin].color;
+        drawGlowSphere(left.x+10, left.y+(left.h/2), 90, paddleSkins[currentPaddleSkin].glow);
+        drawGlowSphere(right.x+10, right.y+(right.h/2), 90, paddleSkins[currentPaddleSkin].glow);
+        drawGlassPanel(left.x, left.y, left.w, left.h, 10, 0); drawGlassPanel(right.x, right.y, right.w, right.h, 10, 0);
+        ctx.fillStyle = pCol; ctx.fillRect(left.x+4, left.y+15, 4, left.h-30); ctx.fillRect(right.x+12,right.y+15, 4, right.h-30);
+
+        if (goalCinematicTimer === 0) {
+            ctx.save(); ctx.translate(ball.x, ball.y); ctx.scale(ball.scaleX, ball.scaleY);
+            let bCore = ballSkins[currentBallSkin], baseGlow = ball.flash > 0 ? '#ffffff' : bCore.outer;
+            drawGlowSphere(0, 0, 75, baseGlow + "33"); drawGlowSphere(0, 0, 35, baseGlow + "99");
+            ctx.fillStyle = ball.flash > 0 ? '#ffffff' : bCore.color; ctx.beginPath(); ctx.arc(0, 0, ball.r, 0, Math.PI*2); ctx.fill();
+            ctx.restore();
+            renderBallAccessory(ball.x, ball.y, ball.r);
+        }
+
+        if (goalCinematicTimer > 0) {
+            ctx.save();
+            ctx.fillStyle = 'rgba(2, 4, 8, 0.85)';
+            ctx.strokeStyle = '#ff3366'; ctx.lineWidth = 3;
+            ctx.fillRect(0, 240, c.width, 240);
+            ctx.beginPath(); ctx.moveTo(0, 240); ctx.lineTo(c.width, 240); ctx.moveTo(0, 480); ctx.lineTo(c.width, 480); ctx.stroke();
+            
+            ctx.textAlign = 'center'; ctx.fillStyle = '#ffffff'; ctx.font = '900 68px Cinzel';
+            ctx.shadowBlur = 30; ctx.shadowColor = '#ff3366';
+            ctx.fillText('NODE BREAKPOINT', 640, 335);
+            
+            ctx.shadowBlur = 0; ctx.fillStyle = '#ffc857'; ctx.font = '700 24px Outfit'; ctx.letterSpacing = '3px';
+            ctx.fillText(goalAnnouncementText.toUpperCase(), 640, 410);
+            ctx.restore();
+        }
+        
+        
+        if (paused) {
+            drawGlassPanel(390, 220, 500, 260, 24, 1.2);
+            ctx.fillStyle = "#fff"; ctx.textAlign = 'center'; ctx.font = "900 48px Cinzel";
+            ctx.fillText("PAUSED", 640, 310);
+            
+            ctx.font = "600 16px Outfit"; ctx.fillStyle = "rgba(255,255,255,0.75)"; ctx.letterSpacing = "2px";
+            ctx.fillText("PRESS SPACE TO RESUME", 640, 370);
+            
+            ctx.font = "700 14px Outfit"; ctx.fillStyle = "#ff3366"; ctx.letterSpacing = "1px";
+            ctx.fillText("ESC TO GO TO MENU", 640, 420);
+        }
+    }
+
+    if (state === 'victory') {
+        ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '900 64px Cinzel';
+        let champ = ls >= WINNING_SCORE ? 'PLAYER 1' : (gameMode==='ai'?'COMPUTER AI':'PLAYER 2');
+        ctx.fillText(`${champ} VICTORY`, 640, 110);
+
+        drawGlassPanel(340, 160, 600, 460, 24, 1);
+        ctx.fillStyle = '#ffc857'; ctx.font = '900 21px Cinzel'; 
+        
+        let victoryExpPayoutText = gameMode === 'ai' ? `  |  +${expEarnedThisMatch.toLocaleString()} EXP` : '  |  [ MULTIPLAYER LOCAL EXP MUTED ]';
+        ctx.fillText(`MATCH REWARDS DISBURSED: +${earnedThisMatch.toLocaleString()} ULTRIX${victoryExpPayoutText}`, 640, 215);
+
+        ctx.font = '600 18px Outfit'; ctx.fillStyle = '#ffffff'; ctx.textAlign = 'left';
+        let sy = 270, spacing = 38;
+        ctx.fillText(`Highest Match Sustained Rally Combo:`, 390, sy); ctx.textAlign='right'; ctx.fillText(`×${highestCombo}`, 890, sy); ctx.textAlign='left';
+        ctx.fillText(`Lifetime Machine Local Highscore (L):`, 390, sy+spacing); ctx.textAlign='right'; ctx.fillText(`${highScores.leftMax} Points`, 890, sy+spacing); ctx.textAlign='left';
+        ctx.fillText(`Lifetime Machine Local Highscore (R):`, 390, sy+spacing*2); ctx.textAlign='right'; ctx.fillText(`${highScores.rightMax} Points`, 890, sy+spacing*2); ctx.textAlign='left';
+        ctx.fillText(`Total Match Hits Registered:`, 390, sy+spacing*3); ctx.textAlign='right'; ctx.fillText(`${totalHits}`, 890, sy+spacing*3); ctx.textAlign='left';
+        ctx.fillText(`Left Player Intercept Efficiency:`, 390, sy+spacing*4); ctx.textAlign='right'; ctx.fillText(`${leftPaddleHits + leftPaddleMisses > 0 ? Math.round((leftPaddleHits / (leftPaddleHits + leftPaddleMisses)) * 100) : 0}%`, 890, sy+spacing*4); ctx.textAlign='right';
+
+        drawGlassPanel(backBtn.x, backBtn.y, backBtn.w, backBtn.h, 10, backBtn.hover, 0, true);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#ff3366'; ctx.font = '700 15px Outfit'; ctx.fillText('CONTINUE TO MENU', backBtn.x + backBtn.w/2, backBtn.y + 28);
+    }
+
+    if (activeNotification) {
+        ctx.save(); ctx.shadowBlur = 25; ctx.shadowColor = '#ffc85788';
+        ctx.fillStyle = 'rgba(15, 25, 40, 0.95)'; ctx.strokeStyle = '#ffc857'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.roundRect(440, 25, 400, 65, 14); ctx.fill(); ctx.stroke();
+        ctx.textAlign = 'left'; ctx.fillStyle = '#ffc857'; ctx.font = '900 11px Outfit'; ctx.letterSpacing = '1px';
+        ctx.fillText('🏆 PROGRESSION UNLOCKED!', 465, 48);
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 15px Outfit'; ctx.fillText(activeNotification.title, 465, 70);
+        ctx.restore();
+    }
+
+    if(config.fpsCounter) {
+        ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.font = '600 13px Outfit';
+        ctx.fillText('ENGINE: 120HZ STORAGE SYNCED  |  ACTIVE PARTICLES: ' + particles.length, 30, 40);
+    }
+
+    ctx.restore(); requestAnimationFrame(draw);
+}
+
+
+setInterval(update, 1000/120);
+updateMusic();
+draw();
+</script>
+</body>
+</html>
